@@ -5,7 +5,6 @@ description = "How much of a Karen is any given superintelligence?"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
-authors = [{ name = "macncrash" }]
 dependencies = []
 
 [project.scripts]
