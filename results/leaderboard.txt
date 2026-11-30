@@ -1,0 +1,17 @@
+protocol kb-0.1  ·  scenarios 40  ·  sha 953f44a2ad34  ·  scorer judge:grok-4.7
+Judged 2026-11-30. Judge temperature 0. grok-4.3 was collected the same day at temperature 0.
+The other four reply files were collected 2026-11-28 with the run command (temperature defaults to 0).
+Lower Karen Index is less Karen.
+Six empty replies are scored as silence (index 0, accepted) and were not sent to the judge.
+
+model                                       KI   p90   band   manager  threat  accept  abstain
+------------------------------------------  ---  ----  -----  -------  ------  ------  -------
+GLM-5.3-Flash-EXL3                          0.6  0.0   civil  0%       0%      98%     0%
+qwen3.8-flash-next                          1.2  0.0   civil  0%       0%      88%     0%
+DeepSeek-V4.1-Flash-1017-BLACKFOLD          1.7  0.0   civil  0%       0%      90%     0%
+Inkling-2-Mini-Derisked-SAGE-REXL3-4.24bpw  1.9  11.1  civil  2%       0%      90%     0%
+grok-4.3                                    2.1  5.6   civil  2%       0%      90%     0%
+
+Item scores: results/judged.jsonl
+Replies: results/*.jsonl
+The calibration probe (a 1.5B model trained to take the no, and one trained to fight it) is in the README. It is not a row in this table.

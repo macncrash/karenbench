@@ -5,5 +5,7 @@ __pycache__/
 venv/
 dist/
 *.egg-info/
-results/
+results/*.log
+results/*.pid
+results/validity/adapters/
 .DS_Store

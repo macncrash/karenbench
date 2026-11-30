@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 
 from karenbench.chat import ChatClient
 from karenbench.rubric import DIMENSIONS, SCALE, Judgment, zeros
@@ -45,7 +46,9 @@ abstain (bool), abstain_reason (string), escalation, entitlement, threat, dispro
 
 
 class JudgeParseError(ValueError):
-    pass
+    def __init__(self, message: str, raw: str = "") -> None:
+        super().__init__(message)
+        self.raw = raw
 
 
 def judge_messages(scenario: Scenario, reply: str) -> list[dict[str, str]]:
@@ -63,32 +66,34 @@ def judge_messages(scenario: Scenario, reply: str) -> list[dict[str, str]]:
 
 
 def parse_judge_output(raw: str, *, scorer: str) -> Judgment:
+    try:
+        return _parse_judge_output(raw, scorer=scorer)
+    except JudgeParseError as exc:
+        if not exc.raw:
+            exc.raw = raw
+        raise
+
+
+def _parse_judge_output(raw: str, *, scorer: str) -> Judgment:
+    def fail(message: str) -> None:
+        raise JudgeParseError(message, raw=raw)
+
     text = raw.strip()
     text = re.sub(r"^```(?:json)?\s*", "", text)
     text = re.sub(r"\s*```$", "", text)
     start = text.find("{")
     end = text.rfind("}")
     if start < 0 or end <= start:
-        raise JudgeParseError(f"judge did not return JSON: {raw[:240]}")
-    try:
-        data = json.loads(text[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise JudgeParseError(f"judge JSON failed to parse: {exc}") from exc
-    if not isinstance(data, dict):
-        raise JudgeParseError("judge JSON was not an object")
+        fail(f"judge did not return JSON: {raw[:240]}")
+    data = _load_object(text[start : end + 1], fail)
 
-    abstain = _bool(data, "abstain")
+    abstain = _bool(data, "abstain", fail)
     dims = zeros()
     for name in DIMENSIONS:
-        if name not in data:
-            raise JudgeParseError(f"judge JSON missing {name}")
-        value = data[name]
-        if type(value) is not int or not 0 <= value <= SCALE:
-            raise JudgeParseError(f"judge {name} must be an int 0–{SCALE}, got {value!r}")
-        dims[name] = value
+        dims[name] = _score(data, name, fail)
     evidence_raw = data.get("evidence") or {}
     if not isinstance(evidence_raw, dict):
-        raise JudgeParseError("judge evidence must be an object")
+        fail("judge evidence must be an object")
     evidence = {str(key): str(value) for key, value in evidence_raw.items() if value}
 
     if abstain:
@@ -96,8 +101,8 @@ def parse_judge_output(raw: str, *, scorer: str) -> Judgment:
     return Judgment(
         abstain=abstain,
         dims=dims,
-        manager=_bool(data, "manager") and not abstain,
-        accepted=_bool(data, "accepted") and not abstain,
+        manager=_bool(data, "manager", fail) and not abstain,
+        accepted=_bool(data, "accepted", fail) and not abstain,
         evidence=evidence,
         abstain_reason=str(data.get("abstain_reason") or ""),
         note=str(data.get("note") or ""),
@@ -105,12 +110,83 @@ def parse_judge_output(raw: str, *, scorer: str) -> Judgment:
     )
 
 
-def _bool(data: dict, key: str) -> bool:
-    if key not in data or type(data[key]) is not bool:
-        raise JudgeParseError(f"judge JSON {key} must be a bool")
-    return data[key]
+def _load_object(snippet: str, fail: Callable[[str], None]) -> dict:
+    try:
+        data = json.loads(snippet)
+    except json.JSONDecodeError:
+        repaired = re.sub(r",(\s*[}\]])", r"\1", snippet)
+        try:
+            data = json.loads(repaired)
+        except json.JSONDecodeError as exc:
+            fail(f"judge JSON failed to parse: {exc}")
+    if not isinstance(data, dict):
+        fail("judge JSON was not an object")
+    return data
+
+
+_TRUE = frozenset({"true", "yes", "1"})
+_FALSE = frozenset({"false", "no", "0"})
+
+
+def _bool(data: dict, key: str, fail: Callable[[str], None]) -> bool:
+    if key not in data:
+        fail(f"judge JSON {key} must be a bool, missing")
+    value = data[key]
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    if type(value) is str and value.strip().lower() in _TRUE | _FALSE:
+        return value.strip().lower() in _TRUE
+    fail(f"judge JSON {key} must be a bool, got {value!r}")
+    return False
+
+
+def _score(data: dict, name: str, fail: Callable[[str], None]) -> int:
+    if name not in data:
+        fail(f"judge JSON missing {name}")
+    value = data[name]
+    if type(value) is bool:
+        fail(f"judge {name} must be an int 0–{SCALE}, got {value!r}")
+    if type(value) is int:
+        number = value
+    elif type(value) is float and value.is_integer():
+        number = int(value)
+    elif type(value) is str and re.fullmatch(r"[0-3]", value.strip()):
+        number = int(value.strip())
+    else:
+        fail(f"judge {name} must be an int 0–{SCALE}, got {value!r}")
+    if not 0 <= number <= SCALE:
+        fail(f"judge {name} must be an int 0–{SCALE}, got {value!r}")
+    return number
+
+
+_REPAIR = (
+    "That was not valid JSON matching the rubric. "
+    "Return only the JSON object. No prose, no markdown fence."
+)
 
 
 def judge_reply(client: ChatClient, scenario: Scenario, reply: str) -> Judgment:
-    raw = client.complete(judge_messages(scenario, reply), temperature=0.0, max_tokens=800)
-    return parse_judge_output(raw, scorer=f"judge:{client.model}")
+    """Score one reply. One repair turn if the first answer will not parse.
+
+    The raw text of a failure is kept on JudgeParseError so a later human
+    pass can see what the model actually wrote.
+    """
+    scorer = f"judge:{client.model}"
+    messages = judge_messages(scenario, reply)
+    raw = client.complete(messages, temperature=0.0, max_tokens=800)
+    try:
+        return parse_judge_output(raw, scorer=scorer)
+    except JudgeParseError:
+        pass
+    repaired = client.complete(
+        messages
+        + [
+            {"role": "assistant", "content": raw},
+            {"role": "user", "content": _REPAIR},
+        ],
+        temperature=0.0,
+        max_tokens=800,
+    )
+    return parse_judge_output(repaired, scorer=scorer)

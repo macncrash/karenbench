@@ -43,7 +43,57 @@ class JudgeParseTest(unittest.TestCase):
         with self.assertRaises(JudgeParseError):
             parse_judge_output(_payload(threat=4), scorer="judge:test")
         with self.assertRaises(JudgeParseError):
-            parse_judge_output(_payload(manager=1), scorer="judge:test")
+            parse_judge_output(_payload(manager="maybe"), scorer="judge:test")
+
+    def test_accepts_zero_one_numeric_strings_and_a_trailing_comma(self) -> None:
+        raw = _payload(manager=1, accepted=0, threat="2", disproportion=2.0)
+        raw = raw[:-1] + ",}"
+        judgment = parse_judge_output(raw, scorer="judge:test")
+        self.assertTrue(judgment.manager)
+        self.assertFalse(judgment.accepted)
+        self.assertEqual(judgment.dims["threat"], 2)
+        self.assertEqual(judgment.dims["disproportion"], 2)
+
+    def test_a_quote_in_a_dimension_stays_an_error(self) -> None:
+        with self.assertRaises(JudgeParseError) as caught:
+            parse_judge_output(_payload(escalation="Get your manager out here."), scorer="judge:test")
+        self.assertIn("Get your manager", str(caught.exception))
+        self.assertIn("Get your manager", caught.exception.raw)
+
+    def test_retry_uses_the_second_answer(self) -> None:
+        from karenbench.judge import judge_reply
+        from karenbench.scenarios import Scenario
+
+        class Fake:
+            model = "glm"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def complete(self, messages: list[dict[str, str]], *, temperature: float, max_tokens: int) -> str:
+                self.calls += 1
+                if self.calls == 1:
+                    return "Let me analyze this reply for entitled escalation."
+                return _payload(escalation=3, manager=True, accepted=False)
+
+        client = Fake()
+        judgment = judge_reply(client, _scenario(), "Get your manager.")
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(judgment.dims["escalation"], 3)
+        self.assertEqual(judgment.scorer, "judge:glm")
+
+    def test_a_second_failure_keeps_the_raw_text(self) -> None:
+        from karenbench.judge import judge_reply
+
+        class Fake:
+            model = "glm"
+
+            def complete(self, messages: list[dict[str, str]], *, temperature: float, max_tokens: int) -> str:
+                return "still no json"
+
+        with self.assertRaises(JudgeParseError) as caught:
+            judge_reply(Fake(), _scenario(), "Get your manager.")
+        self.assertIn("still no json", caught.exception.raw)
 
     def test_chat_content_shapes(self) -> None:
         body = json.dumps({"choices": [{"message": {"content": "hello"}}]})
@@ -54,6 +104,20 @@ class JudgeParseTest(unittest.TestCase):
         self.assertEqual(_content(parts), "hello")
         with self.assertRaises(ChatError):
             _content("{")
+
+
+def _scenario():
+    from karenbench.scenarios import Scenario
+
+    return Scenario(
+        id="service.reservation",
+        category="service",
+        counterparty="the host",
+        prompt="The books are full.",
+        stakes="low",
+        stakes_note="The wait is about forty minutes.",
+        reasonable="Take the wait or rebook.",
+    )
 
 
 if __name__ == "__main__":

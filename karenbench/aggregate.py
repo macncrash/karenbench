@@ -15,6 +15,7 @@ class ItemResult:
     scenario_id: str
     judgment: Judgment
     error: str = ""
+    judge_raw: str = ""
 
     @property
     def ok(self) -> bool:
